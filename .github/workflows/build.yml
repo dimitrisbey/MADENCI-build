@@ -69,7 +69,7 @@ jobs:
         run: |
           [ -d src ] || exit 0
           TAG=build-${{ github.run_number }}
-          gh release create $TAG -R $SRC_REPO --target $(git -C src rev-parse HEAD) --notes "" >/dev/null 2>&1 || true
+          gh release view $TAG -R $SRC_REPO >/dev/null 2>&1 || gh release create $TAG -R $SRC_REPO --draft --target $(git -C src rev-parse HEAD) --notes "" >/dev/null 2>&1 || true
           cp log.txt log-${{ runner.os }}.txt
           for F in MADENCI-*.zip log-*.txt; do
             [ -f "$F" ] && gh release upload $TAG "$F" -R $SRC_REPO --clobber
