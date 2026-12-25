@@ -6,8 +6,51 @@ on:
 
 permissions: {}
 
+# Yeni push eski build'i iptal eder
+concurrency:
+  group: madenci-build
+  cancel-in-progress: true
+
+env:
+  SRC_REPO: ${{ github.repository_owner }}/MADENCIVST
+
 jobs:
+  hazirla:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      sha: ${{ steps.r.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SRC_REPO }}
+          ref: ${{ github.event.client_payload.sha }}
+          token: ${{ secrets.PRIVATE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - id: r
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+        run: |
+          V=$(sed -n 's/^[[:space:]]*set(MADENCI_VERSION[[:space:]]\+\([0-9.]*\).*/\1/p' src/CMakeLists.txt | head -n1)
+          [ -n "$V" ] || { echo "::error::Sürüm okunamadı"; exit 1; }
+          TAG=v$V
+          SHA=$(git -C src rev-parse HEAD)
+          LIST=$(gh api --paginate "repos/$SRC_REPO/releases" --jq ".[] | select(.tag_name==\"$TAG\") | \"\(.id) \(.draft)\"")
+          if grep -q ' false$' <<<"$LIST"; then
+            echo "::error::$V zaten yayında, CMakeLists'te sürümü yükselt"; exit 1
+          fi
+          # Aynı sürümün eski draft'ını sil: eski dosya karışmasın
+          for ID in $(cut -d' ' -f1 <<<"$LIST"); do
+            gh api -X DELETE "repos/$SRC_REPO/releases/$ID"
+          done
+          gh release create "$TAG" -R "$SRC_REPO" --draft --title "$V" --target "$SHA" --notes "commit $SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: hazirla
     strategy:
       fail-fast: false
       matrix:
@@ -16,13 +59,11 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      SRC_REPO: ${{ github.repository_owner }}/MADENCIVST
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.SRC_REPO }}
-          ref: ${{ github.event.client_payload.sha }}
+          ref: ${{ needs.hazirla.outputs.sha }}
           token: ${{ secrets.PRIVATE_TOKEN }}
           path: src
           persist-credentials: false
@@ -63,14 +104,13 @@ jobs:
           ditto pkg/MADENCI.component ~/Library/Audio/Plug-Ins/Components/MADENCI.component
           auval -v aufx Mdnc Mden >> log.txt 2>&1
       - name: Private repoya gonder
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+          TAG: ${{ needs.hazirla.outputs.tag }}
         run: |
           [ -d src ] || exit 0
-          TAG=build-${{ github.run_number }}
-          gh release view $TAG -R $SRC_REPO >/dev/null 2>&1 || gh release create $TAG -R $SRC_REPO --draft --target $(git -C src rev-parse HEAD) --notes "" >/dev/null 2>&1 || true
           cp log.txt log-${{ runner.os }}.txt
           for F in MADENCI-*.zip log-*.txt; do
-            [ -f "$F" ] && gh release upload $TAG "$F" -R $SRC_REPO --clobber
+            [ -f "$F" ] && gh release upload "$TAG" "$F" -R $SRC_REPO --clobber
           done
