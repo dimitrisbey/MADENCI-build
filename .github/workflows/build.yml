@@ -56,6 +56,9 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_CACHE_MULTIARCH: "1" # macOS universal için şart
     defaults:
       run:
         shell: bash
@@ -67,14 +70,36 @@ jobs:
           token: ${{ secrets.PRIVATE_TOKEN }}
           path: src
           persist-credentials: false
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.19.0"
+      - name: MSVC ortami (Windows)
+        if: runner.os == 'Windows'
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+      - name: Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        run: cmake -S src -B build -DCMAKE_BUILD_TYPE=Release > log.txt 2>&1
+        run: >
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          > log.txt 2>&1
       - name: Configure (macOS)
         if: runner.os == 'macOS'
-        run: cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" > log.txt 2>&1
+        run: >
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          > log.txt 2>&1
       - name: Build
-        run: cmake --build build --config Release --parallel >> log.txt 2>&1
+        run: |
+          cmake --build build --parallel >> log.txt 2>&1
+          "$SCCACHE_PATH" --show-stats >> log.txt 2>&1
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: 7z a MADENCI-Windows-vst3.zip ./build/MADENCI_artefacts/Release/VST3/* >> log.txt 2>&1
